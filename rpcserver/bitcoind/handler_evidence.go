@@ -72,6 +72,26 @@ func bitcoinValueSats(value float64) int64 {
 }
 
 func getBitcoinUTXOStatus(outpoint string) *rpcwire.BitcoinUTXOStatus {
+	return readBitcoinUTXOStatus(outpoint, nil)
+}
+
+type bitcoinEvidenceParent struct {
+	loaded  bool
+	outputs map[uint32]rpcwire.BitcoinUTXOStatus
+}
+
+func bitcoinEvidenceOutput(tx *bitcoindrpc.RawTransaction, vout uint32) rpcwire.BitcoinUTXOStatus {
+	if uint64(vout) >= uint64(len(tx.Vout)) {
+		return rpcwire.BitcoinUTXOStatus{}
+	}
+	origin := tx.Vout[vout]
+	return rpcwire.BitcoinUTXOStatus{
+		Exists: true, Value: bitcoinValueSats(origin.Value), PkScript: origin.ScriptPubKey.Hex,
+		Confirmations: int64(tx.Confirmations), BlockHash: tx.BlockHash,
+	}
+}
+
+func readBitcoinUTXOStatus(outpoint string, parents map[string]*bitcoinEvidenceParent) *rpcwire.BitcoinUTXOStatus {
 	status := &rpcwire.BitcoinUTXOStatus{Outpoint: outpoint}
 	if err := requireBitcoinEvidenceBackend(); err != nil {
 		status.Error = err.Error()
@@ -82,21 +102,35 @@ func getBitcoinUTXOStatus(outpoint string) *rpcwire.BitcoinUTXOStatus {
 		status.Error = err.Error()
 		return status
 	}
-	tx, err := bitcoin_rpc.ShareBitconRpc.GetTx(txid)
-	if err != nil {
-		status.Error = err.Error()
-		return status
+	parent := parents[txid]
+	var origin rpcwire.BitcoinUTXOStatus
+	if parent != nil && parent.loaded {
+		origin = parent.outputs[vout]
+	} else {
+		tx, err := bitcoin_rpc.ShareBitconRpc.GetTx(txid)
+		if err != nil || tx == nil {
+			if err == nil {
+				err = fmt.Errorf("Bitcoin backend returned no transaction for %s", txid)
+			}
+			status.Error = err.Error()
+			return status
+		}
+		origin = bitcoinEvidenceOutput(tx, vout)
+		if parent != nil {
+			// Retain only requested outputs, never the raw transaction,
+			// input witnesses, or unrelated outputs.
+			for index := range parent.outputs {
+				parent.outputs[index] = bitcoinEvidenceOutput(tx, index)
+			}
+			parent.loaded = true
+		}
 	}
-	if int(vout) >= len(tx.Vout) {
+	if !origin.Exists {
 		status.Error = fmt.Sprintf("output index %d is outside transaction %s", vout, txid)
 		return status
 	}
-	origin := tx.Vout[vout]
-	status.Exists = true
-	status.Value = bitcoinValueSats(origin.Value)
-	status.PkScript = origin.ScriptPubKey.Hex
-	status.Confirmations = int64(tx.Confirmations)
-	status.BlockHash = tx.BlockHash
+	*status = origin
+	status.Outpoint = outpoint
 
 	unspent, err := bitcoin_rpc.ShareBitconRpc.GetTxOut(txid, vout, true)
 	if err != nil {
@@ -196,7 +230,12 @@ func (s *Service) getBitcoinUTXOStatuses(c *gin.Context) {
 }
 
 func getBitcoinTxStatus(txid string) *rpcwire.BitcoinTxStatus {
-	status := &rpcwire.BitcoinTxStatus{TxID: txid}
+	evidence := readBitcoinTxEvidence(txid, nil)
+	return &evidence.BitcoinTxStatus
+}
+
+func readBitcoinTxEvidence(txid string, heights map[string]int64) *rpcwire.BitcoinTxEvidence {
+	status := &rpcwire.BitcoinTxEvidence{BitcoinTxStatus: rpcwire.BitcoinTxStatus{TxID: txid}}
 	if err := requireBitcoinEvidenceBackend(); err != nil {
 		status.Error = err.Error()
 		return status
@@ -206,7 +245,10 @@ func getBitcoinTxStatus(txid string) *rpcwire.BitcoinTxStatus {
 		return status
 	}
 	tx, err := bitcoin_rpc.ShareBitconRpc.GetTx(txid)
-	if err != nil {
+	if err != nil || tx == nil {
+		if err == nil {
+			err = fmt.Errorf("Bitcoin backend returned no transaction for %s", txid)
+		}
 		status.Error = err.Error()
 		return status
 	}
@@ -214,14 +256,22 @@ func getBitcoinTxStatus(txid string) *rpcwire.BitcoinTxStatus {
 	status.Confirmations = int64(tx.Confirmations)
 	status.BlockHash = tx.BlockHash
 	status.BlockTime = tx.Blocktime
+	status.RawTx = tx.Hex
 	status.Confirmed = tx.BlockHash != "" && tx.Confirmations > 0
 	status.InMempool = !status.Confirmed
 	if status.Confirmed {
-		header, err := bitcoin_rpc.ShareBitconRpc.GetBlockHeader(tx.BlockHash)
-		if err != nil {
-			status.Error = err.Error()
+		if height, ok := heights[tx.BlockHash]; ok {
+			status.BlockHeight = height
 		} else {
-			status.BlockHeight = header.Height
+			header, err := bitcoin_rpc.ShareBitconRpc.GetBlockHeader(tx.BlockHash)
+			if err != nil {
+				status.Error = err.Error()
+			} else {
+				status.BlockHeight = header.Height
+				if heights != nil {
+					heights[tx.BlockHash] = header.Height
+				}
+			}
 		}
 	}
 	return status
@@ -292,24 +342,85 @@ func (s *Service) getBitcoinOutspends(c *gin.Context) {
 			Error:    status.Error,
 		}
 		if item.Spent && item.Error == "" {
-			if backend, ok := bitcoin_rpc.ShareBitconRpc.(interface {
-				GetTxSpendingPrevout(string, uint32) (string, error)
-			}); ok {
-				txid, vout, err := parseEvidenceOutpoint(outpoint)
-				if err == nil {
-					item.SpendingTx, err = backend.GetTxSpendingPrevout(txid, vout)
-				}
-				if err != nil {
-					var rpcErr *bitcoindrpc.RPCError
-					if !errors.As(err, &rpcErr) || rpcErr.Code != -32601 {
-						item.Error = err.Error()
-					}
-				}
-			}
+			item.SpendingTx, item.Error = bitcoinEvidenceSpender(outpoint)
 		}
 		data = append(data, item)
 	}
 	c.JSON(http.StatusOK, &rpcwire.BitcoinOutspendsResp{BaseResp: evidenceOK(), Data: data})
+}
+
+func bitcoinEvidenceSpender(outpoint string) (string, string) {
+	backend, ok := bitcoin_rpc.ShareBitconRpc.(interface {
+		GetTxSpendingPrevout(string, uint32) (string, error)
+	})
+	if !ok {
+		return "", ""
+	}
+	txid, vout, err := parseEvidenceOutpoint(outpoint)
+	if err != nil {
+		return "", err.Error()
+	}
+	spender, err := backend.GetTxSpendingPrevout(txid, vout)
+	if err != nil {
+		var rpcErr *bitcoindrpc.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
+			return "", ""
+		}
+		return "", err.Error()
+	}
+	return spender, ""
+}
+
+func (s *Service) getBitcoinTxEvidence(c *gin.Context) {
+	var req rpcwire.BitcoinTxIDsReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		evidenceError(c, err)
+		return
+	}
+	if err := validateEvidenceBatch(len(req.TxIDs)); err != nil {
+		evidenceError(c, err)
+		return
+	}
+	heights := make(map[string]int64)
+	data := make([]*rpcwire.BitcoinTxEvidence, 0, len(req.TxIDs))
+	for _, txid := range req.TxIDs {
+		data = append(data, readBitcoinTxEvidence(txid, heights))
+	}
+	c.JSON(http.StatusOK, &rpcwire.BitcoinTxEvidenceResp{BaseResp: evidenceOK(), Data: data})
+}
+
+func (s *Service) getBitcoinOutpointEvidence(c *gin.Context) {
+	var req rpcwire.BitcoinOutpointsReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		evidenceError(c, err)
+		return
+	}
+	if err := validateEvidenceBatch(len(req.Outpoints)); err != nil {
+		evidenceError(c, err)
+		return
+	}
+	parents := make(map[string]*bitcoinEvidenceParent)
+	for _, point := range req.Outpoints {
+		txid, vout, err := parseEvidenceOutpoint(point)
+		if err != nil {
+			continue // The per-row reader reports malformed keys.
+		}
+		parent := parents[txid]
+		if parent == nil {
+			parent = &bitcoinEvidenceParent{outputs: make(map[uint32]rpcwire.BitcoinUTXOStatus)}
+			parents[txid] = parent
+		}
+		parent.outputs[vout] = rpcwire.BitcoinUTXOStatus{}
+	}
+	data := make([]*rpcwire.BitcoinOutpointEvidence, 0, len(req.Outpoints))
+	for _, point := range req.Outpoints {
+		item := &rpcwire.BitcoinOutpointEvidence{BitcoinUTXOStatus: *readBitcoinUTXOStatus(point, parents)}
+		if item.Exists && !item.Unspent && item.Error == "" {
+			item.SpendingTx, item.SpendError = bitcoinEvidenceSpender(point)
+		}
+		data = append(data, item)
+	}
+	c.JSON(http.StatusOK, &rpcwire.BitcoinOutpointEvidenceResp{BaseResp: evidenceOK(), Data: data})
 }
 
 func (s *Service) broadcastBitcoinTx(c *gin.Context) {

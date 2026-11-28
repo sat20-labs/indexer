@@ -88,6 +88,29 @@ type BitcoinOutspendsResp struct {
 	Data []*BitcoinOutspend `json:"data"`
 }
 
+// BitcoinTxEvidence carries raw bytes and chain status from one lookup.
+type BitcoinTxEvidence struct {
+	BitcoinTxStatus
+	RawTx string `json:"raw_tx,omitempty"`
+}
+
+type BitcoinTxEvidenceResp struct {
+	BaseResp
+	Data []*BitcoinTxEvidence `json:"data"`
+}
+
+// BitcoinOutpointEvidence adds spender information to the same UTXO observation.
+type BitcoinOutpointEvidence struct {
+	BitcoinUTXOStatus
+	SpendingTx string `json:"spending_tx,omitempty"`
+	SpendError string `json:"spend_error,omitempty"`
+}
+
+type BitcoinOutpointEvidenceResp struct {
+	BaseResp
+	Data []*BitcoinOutpointEvidence `json:"data"`
+}
+
 type BitcoinBroadcastReq struct {
 	RawTx string `json:"raw_tx" binding:"required"`
 }

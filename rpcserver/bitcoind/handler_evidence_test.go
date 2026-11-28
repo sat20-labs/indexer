@@ -18,10 +18,11 @@ import (
 )
 
 type bitcoinEvidenceRPCStub struct {
-	txid    string
-	block   string
-	script  string
-	unspent bool
+	txid                                       string
+	block                                      string
+	script                                     string
+	unspent                                    bool
+	txCalls, rawCalls, headerCalls, txOutCalls int
 }
 
 func (s *bitcoinEvidenceRPCStub) TestTx([]string) ([]bitcoindrpc.TransactionTestResult, error) {
@@ -29,13 +30,21 @@ func (s *bitcoinEvidenceRPCStub) TestTx([]string) ([]bitcoindrpc.TransactionTest
 }
 func (s *bitcoinEvidenceRPCStub) SendTx(string) (string, error) { return `"` + s.txid + `"`, nil }
 func (s *bitcoinEvidenceRPCStub) GetTx(string) (*bitcoindrpc.RawTransaction, error) {
+	s.txCalls++
 	return &bitcoindrpc.RawTransaction{
-		Txid: s.txid, BlockHash: s.block, Blocktime: 1_700_000_000, Confirmations: 3,
-		Vout: []bitcoindrpc.Vout{{Value: 0.00001234, N: 0, ScriptPubKey: bitcoindrpc.ScriptPubKey{Hex: s.script}}},
+		Hex: "02000000000000000000", Txid: s.txid, BlockHash: s.block, Blocktime: 1_700_000_000, Confirmations: 3,
+		Vout: []bitcoindrpc.Vout{
+			{Value: 0.00001234, N: 0, ScriptPubKey: bitcoindrpc.ScriptPubKey{Hex: s.script}},
+			{Value: 0.00005678, N: 1, ScriptPubKey: bitcoindrpc.ScriptPubKey{Hex: "51"}},
+		},
 	}, nil
 }
-func (s *bitcoinEvidenceRPCStub) GetRawTx(string) (string, error) { return "02000000000000000000", nil }
+func (s *bitcoinEvidenceRPCStub) GetRawTx(string) (string, error) {
+	s.rawCalls++
+	return "02000000000000000000", nil
+}
 func (s *bitcoinEvidenceRPCStub) GetTxOut(string, uint32, bool) (*bitcoindrpc.UTransactionOut, error) {
+	s.txOutCalls++
 	if !s.unspent {
 		return nil, nil
 	}
@@ -49,6 +58,7 @@ func (s *bitcoinEvidenceRPCStub) GetBestBlockHash() (string, error)   { return s
 func (s *bitcoinEvidenceRPCStub) GetBlockHash(uint64) (string, error) { return s.block, nil }
 func (s *bitcoinEvidenceRPCStub) GetRawBlock(string) (string, error)  { return "block", nil }
 func (s *bitcoinEvidenceRPCStub) GetBlockHeader(string) (*bitcoindrpc.BlockHeader, error) {
+	s.headerCalls++
 	return &bitcoindrpc.BlockHeader{
 		Hash: s.block, Height: 12, Confirmations: 3, Merkleroot: "merkle", Time: 1_700_000_000,
 		Mediantime: 1_699_999_000, Chainwork: "work", Previousblockhash: "previous",
@@ -217,6 +227,13 @@ func TestBitcoinOutspendsReturnsKnownMempoolSpender(t *testing.T) {
 	if !item.Exists || !item.Spent || item.Error != "" || item.SpendingTx != spender {
 		t.Fatalf("known pending spender was omitted: got %+v, want spending_tx=%s", item, spender)
 	}
+	var combined rpcwire.BitcoinOutpointEvidenceResp
+	postBitcoinEvidenceJSON(t, router, "/btc/regtest/v3/bitcoin/outpoints/evidence/batch",
+		map[string]interface{}{"outpoints": []string{txid + ":0"}}, &combined)
+	if combined.Code != 0 || len(combined.Data) != 1 || !combined.Data[0].Exists ||
+		combined.Data[0].Unspent || combined.Data[0].SpendingTx != spender || combined.Data[0].SpendError != "" {
+		t.Fatalf("combined spent outpoint response=%+v", combined)
+	}
 }
 
 func TestParseEvidenceOutpoint(t *testing.T) {
@@ -296,7 +313,44 @@ func TestBitcoinEvidenceHTTPContract(t *testing.T) {
 		t.Fatalf("raw transaction response=%+v", raw)
 	}
 
+	beforeTx, beforeRaw, beforeHeaders := stub.txCalls, stub.rawCalls, stub.headerCalls
+	var combinedTx rpcwire.BitcoinTxEvidenceResp
+	postBitcoinEvidenceJSON(t, router, "/btc/testnet/v3/bitcoin/tx/evidence/batch", map[string]interface{}{"txids": []string{txid}}, &combinedTx)
+	if combinedTx.Code != 0 || len(combinedTx.Data) != 1 ||
+		combinedTx.Data[0].BitcoinTxStatus != *txStatus.Data[0] || combinedTx.Data[0].RawTx != raw.Data[0].RawTx {
+		t.Fatalf("combined transaction response=%+v", combinedTx)
+	}
+	if stub.txCalls-beforeTx != 1 || stub.headerCalls-beforeHeaders != 1 || stub.rawCalls != beforeRaw {
+		t.Fatal("combined transaction must share one verbose fetch and not make a separate raw call")
+	}
+
+	beforeTx, beforeOut := stub.txCalls, stub.txOutCalls
+	var combinedPoint rpcwire.BitcoinOutpointEvidenceResp
+	postBitcoinEvidenceJSON(t, router, "/btc/testnet/v3/bitcoin/outpoints/evidence/batch",
+		map[string]interface{}{"outpoints": []string{txid + ":0"}}, &combinedPoint)
+	if combinedPoint.Code != 0 || len(combinedPoint.Data) != 1 ||
+		combinedPoint.Data[0].BitcoinUTXOStatus != *status.Data[0] ||
+		combinedPoint.Data[0].SpendingTx != "" || combinedPoint.Data[0].SpendError != "" {
+		t.Fatalf("combined unspent outpoint response=%+v", combinedPoint)
+	}
+	if stub.txCalls-beforeTx != 1 || stub.txOutCalls-beforeOut != 1 {
+		t.Fatal("combined outpoint must read parent and UTXO state only once")
+	}
+
 	stub.unspent = false
+	beforeTx, beforeOut = stub.txCalls, stub.txOutCalls
+	var siblings rpcwire.BitcoinOutpointEvidenceResp
+	postBitcoinEvidenceJSON(t, router, "/btc/testnet/v3/bitcoin/outpoints/evidence/batch",
+		map[string]interface{}{"outpoints": []string{txid + ":2", txid + ":0", txid + ":1"}}, &siblings)
+	if siblings.Code != 0 || len(siblings.Data) != 3 || siblings.Data[0].Exists || siblings.Data[0].Error == "" ||
+		siblings.Data[1].Value != 1234 || siblings.Data[1].PkScript != stub.script ||
+		siblings.Data[2].Value != 5678 || siblings.Data[2].PkScript != "51" || siblings.Data[2].Unspent {
+		t.Fatalf("combined sibling outpoints response=%+v", siblings)
+	}
+	if stub.txCalls-beforeTx != 1 || stub.txOutCalls-beforeOut != 2 {
+		t.Fatalf("sibling lookups: parent calls=%d, output calls=%d", stub.txCalls-beforeTx, stub.txOutCalls-beforeOut)
+	}
+
 	outspend := rpcwire.BitcoinOutspendsResp{}
 	postBitcoinEvidenceJSON(t, router, "/btc/testnet/v3/bitcoin/outspends/batch", map[string]interface{}{"outpoints": []string{txid + ":0"}}, &outspend)
 	if outspend.Code != 0 || len(outspend.Data) != 1 || !outspend.Data[0].Spent || outspend.Data[0].SpendingTx != "" {

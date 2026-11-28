@@ -49,6 +49,8 @@ func (s *Service) InitRouter(r *gin.Engine, basePath string) {
 	r.POST(basePath+"/v3/bitcoin/utxos/status", s.getBitcoinUTXOStatuses)
 	r.POST(basePath+"/v3/bitcoin/tx/status/batch", s.getBitcoinTxStatuses)
 	r.POST(basePath+"/v3/bitcoin/rawtx/batch", s.getBitcoinRawTxs)
+	r.POST(basePath+"/v3/bitcoin/tx/evidence/batch", s.getBitcoinTxEvidence)
+	r.POST(basePath+"/v3/bitcoin/outpoints/evidence/batch", s.getBitcoinOutpointEvidence)
 	r.POST(basePath+"/v3/bitcoin/outspends/batch", s.getBitcoinOutspends)
 	r.POST(basePath+"/v3/bitcoin/tx/broadcast", s.broadcastBitcoinTx)
 	r.GET(basePath+"/v3/bitcoin/tip", s.getBitcoinTip)
