@@ -1,6 +1,7 @@
 package btclucky
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,17 +13,19 @@ import (
 	btcbtcutil "github.com/btcsuite/btcd/btcutil"
 	btcchaincfg "github.com/btcsuite/btcd/chaincfg"
 	btcrpcclient "github.com/btcsuite/btcd/rpcclient"
+	"github.com/btcsuite/btcd/txscript"
+	"github.com/btcsuite/btcd/wire"
 	"github.com/sat20-labs/indexer/common"
 	"github.com/sat20-labs/indexer/indexer/db"
 )
 
-func blockBytesForTest(t *testing.T, result *btcbtcjson.GetBlockTemplateResult, address string) ([]byte, *btcbtcutil.Block) {
+func blockBytesForTest(t *testing.T, result *btcbtcjson.GetBlockTemplateResult) ([]byte, *btcbtcutil.Block) {
 	t.Helper()
-	tpl, err := newBlockTemplate(result, "mainnet")
+	tpl, err := newBlockTemplate(result, "mainnet", testPublicChannelAddress(t, &btcchaincfg.MainNetParams, 2))
 	if err != nil {
 		t.Fatalf("newBlockTemplate: %v", err)
 	}
-	coinbase, header, err := tpl.work(&btcchaincfg.MainNetParams, address, 1)
+	coinbase, header, err := tpl.work(&btcchaincfg.MainNetParams, testRewardScript(t), 1)
 	if err != nil {
 		t.Fatalf("BlockTemplate.work: %v", err)
 	}
@@ -69,8 +72,7 @@ func testSubmitService(t *testing.T, client *btcrpcclient.Client, foundDB common
 func TestCore31SubmitBlockArgs(t *testing.T) {
 	tplResult := testTemplate()
 	tplResult.WorkID = ""
-	address := testRewardAddress(t)
-	raw, block := blockBytesForTest(t, tplResult, address)
+	raw, block := blockBytesForTest(t, tplResult)
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -129,9 +131,78 @@ func TestCore31SubmitBlockArgs(t *testing.T) {
 	}
 }
 
+func TestSubmitBlockDoesNotGateBitcoinOnLuckyFormat(t *testing.T) {
+	_, fixture := blockBytesForTest(t, testTemplate())
+	params := &btcchaincfg.MainNetParams
+	originalProvider := testPublicChannelAddress(t, params, 2)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*wire.MsgTx)
+		lucky  bool
+	}{
+		{name: "another provider's Lucky block", lucky: true},
+		{name: "ordinary Bitcoin block", mutate: func(cb *wire.MsgTx) {
+			cb.TxIn[0].SignatureScript = []byte{txscript.OP_1, txscript.OP_0}
+			cb.TxOut[0].PkScript = []byte{txscript.OP_TRUE}
+		}},
+		{name: "tagged Bitcoin block with a non-Lucky second payout", mutate: func(cb *wire.MsgTx) {
+			cb.TxOut[0].Value--
+			cb.AddTxOut(wire.NewTxOut(1, []byte{txscript.OP_TRUE}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := fixture.MsgBlock().Copy()
+			if tc.mutate != nil {
+				tc.mutate(block.Transactions[0])
+			}
+			block.Header.MerkleRoot = block.Transactions[0].TxHash()
+			var raw bytes.Buffer
+			if err := block.Serialize(&raw); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+					Params []string        `json:"params"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+				}
+				if request.Method != "submitblock" || len(request.Params) != 1 || request.Params[0] != fmt.Sprintf("%x", raw.Bytes()) {
+					t.Error("Core did not receive the original Bitcoin block")
+				}
+				w.Header().Set("content-type", "application/json")
+				fmt.Fprintf(w, `{"result":null,"error":null,"id":%s}`, request.ID)
+			}))
+			defer server.Close()
+			service, err := NewTemplateService(BTCLuckyTemplateServiceConfig{Network: "mainnet", CorePubKey: testCorePubKey(3)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := service.Status(); s.Enabled || s.PublicChannelAddress == "" || s.PublicChannelAddress == originalProvider {
+				t.Fatalf("bad backup fixture: %+v", s)
+			}
+			service.client = rpcClientForTest(t, server)
+			record, err := service.SubmitBlock(raw.Bytes())
+			if err != nil || record == nil || !record.Submitted || record.SubmitResult != "accepted" || record.lucky != tc.lucky {
+				t.Fatalf("incorrect submission: %+v, %v", record, err)
+			}
+			found := service.FoundBlocks()
+			if tc.lucky {
+				if record.PublicChannelAddress != originalProvider || len(found) != 1 || found[0].PublicChannelAddress != originalProvider ||
+					!bytes.Equal(record.RewardScript, testRewardScript(t)) {
+					t.Fatalf("original provider was not retained: %+v", found)
+				}
+			} else if record.PublicChannelAddress != "" || record.RewardScript != nil || len(found) != 0 {
+				t.Fatalf("non-Lucky submission entered Lucky history: %+v", record)
+			}
+		})
+	}
+}
+
 func TestSubmitBlockRejectNoDBRecord(t *testing.T) {
-	address := testRewardAddress(t)
-	raw, _ := blockBytesForTest(t, testTemplate(), address)
+	raw, _ := blockBytesForTest(t, testTemplate())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			ID json.RawMessage `json:"id"`

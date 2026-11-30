@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/btcsuite/btcd/blockchain"
+	"github.com/btcsuite/btcd/btcec/v2"
 	btcbtcjson "github.com/btcsuite/btcd/btcjson"
 	btcbtcutil "github.com/btcsuite/btcd/btcutil"
 	btcchaincfg "github.com/btcsuite/btcd/chaincfg"
@@ -39,6 +41,31 @@ type TemplateService struct {
 	refreshed  time.Time
 	found      []FoundBlockRecord
 	status     TemplateServiceStatus
+	bindingErr error
+}
+
+func templateBinding(configured string, params *btcchaincfg.Params) (string, string, error) {
+	pubKey, err := hex.DecodeString(strings.TrimSpace(configured))
+	if err != nil || len(pubKey) != btcec.PubKeyBytesLenCompressed {
+		return "", "", fmt.Errorf("BTC Lucky template requires the serving Core's compressed pubkey")
+	}
+	if _, err := btcec.ParsePubKey(pubKey); err != nil {
+		return "", "", fmt.Errorf("invalid BTC Lucky serving Core pubkey: %w", err)
+	}
+	core := hex.EncodeToString(pubKey)
+	bootstrapHex := common.GetBootstrapPubKeyForChain(params.Name)
+	if core == bootstrapHex {
+		return "", "", fmt.Errorf("Bootstrap cannot serve its own BTC Lucky public channel")
+	}
+	bootstrap, err := hex.DecodeString(bootstrapHex)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid BTC Lucky Bootstrap identity: %w", err)
+	}
+	address, err := common.GetChannelAddress(bootstrap, pubKey, params)
+	if err != nil {
+		return "", "", fmt.Errorf("derive BTC Lucky public channel: %w", err)
+	}
+	return address, core, nil
 }
 
 func NewTemplateService(cfg BTCLuckyTemplateServiceConfig) (*TemplateService, error) {
@@ -47,15 +74,27 @@ func NewTemplateService(cfg BTCLuckyTemplateServiceConfig) (*TemplateService, er
 	if err != nil {
 		return nil, err
 	}
+	address, core, bindingErr := templateBinding(cfg.CorePubKey, params)
 	svc := &TemplateService{
-		cfg:    cfg,
-		params: params,
+		cfg:        cfg,
+		params:     params,
+		bindingErr: bindingErr,
 		status: TemplateServiceStatus{
-			CoinbaseMaturity: cfg.CoinbaseMaturity,
-			Enabled:          cfg.Enabled,
-			Backend:          cfg.Backend,
-			BTCNetwork:       cfg.Network,
+			CoinbaseMaturity:     cfg.CoinbaseMaturity,
+			PublicChannelAddress: address,
+			ServiceCorePubKey:    core,
+			Enabled:              cfg.Enabled,
+			Backend:              cfg.Backend,
+			BTCNetwork:           cfg.Network,
 		},
+	}
+	if bindingErr != nil {
+		// The same unbound service may still act as a backup block submission
+		// endpoint. It must not publish a template pointing at a default Core.
+		svc.status.LastError = bindingErr.Error()
+		if cfg.CorePubKey != "" {
+			log.Warnf("BTC Lucky template binding unavailable: %v", bindingErr)
+		}
 	}
 	if err := svc.loadFoundBlocks(); err != nil {
 		log.Warnf("failed to read BTC lucky found block history: %v", err)
@@ -114,6 +153,9 @@ func (s *TemplateService) IsReady() bool {
 // TemplateBytes publishes one immutable response. A burst of GETs shares
 // the same Core probe, including the first request after a restart.
 func (s *TemplateService) TemplateBytes() (payload []byte, tag string, err error) {
+	if s.bindingErr != nil {
+		return nil, "", s.bindingErr
+	}
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	s.mu.Lock()
@@ -156,7 +198,7 @@ func (s *TemplateService) TemplateBytes() (payload []byte, tag string, err error
 		s.refreshed = now
 		return s.body, s.etag, nil
 	}
-	data, err := newBlockTemplate(tpl, s.cfg.Network)
+	data, err := newBlockTemplate(tpl, s.cfg.Network, s.status.PublicChannelAddress)
 	if err != nil {
 		return nil, "", err
 	}
@@ -219,11 +261,17 @@ func blockRecord(params *btcchaincfg.Params, raw []byte) (*wire.MsgBlock, *Found
 		Amount:       cb.TxOut[0].Value,
 		CreatedAt:    time.Now(),
 	}
-	_, addrs, _, err := txscript.ExtractPkScriptAddrs(cb.TxOut[0].PkScript, params)
-	if err == nil && len(addrs) == 1 {
-		record.RewardAddress = addrs[0].EncodeAddress()
+	// Lucky classification never changes whether a regular Bitcoin block may
+	// be sent to Core. A malformed application marker is not a Lucky result.
+	reward, _, err := VerifyCoinbaseFormat(cb)
+	if err == nil && reward != nil {
+		_, addrs, _, addressErr := txscript.ExtractPkScriptAddrs(cb.TxOut[0].PkScript, params)
+		if addressErr == nil && len(addrs) == 1 {
+			record.lucky = true
+			record.PublicChannelAddress = addrs[0].EncodeAddress()
+			record.RewardScript = reward
+		}
 	}
-	record.lucky = bytes.Contains(cb.TxIn[0].SignatureScript, []byte(coinbaseTag))
 	return &block, record, nil
 }
 
@@ -285,9 +333,7 @@ func (s *TemplateService) Status() TemplateServiceStatus {
 func (s *TemplateService) FoundBlocks() []FoundBlockRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]FoundBlockRecord, len(s.found))
-	copy(out, s.found)
-	return out
+	return cloneFoundBlocks(s.found)
 }
 
 func (s *TemplateService) setTemplateError(err error) {
@@ -312,6 +358,7 @@ func (s *TemplateService) setSubmitResult(result string, err error) {
 
 func (s *TemplateService) rememberFound(record FoundBlockRecord) {
 	s.mu.Lock()
+	record.RewardScript = bytes.Clone(record.RewardScript)
 	s.found = append(s.found, record)
 	if len(s.found) > 32 {
 		s.found = s.found[len(s.found)-32:]
@@ -319,9 +366,9 @@ func (s *TemplateService) rememberFound(record FoundBlockRecord) {
 	db := s.cfg.FoundBlocksDB
 	s.mu.Unlock()
 
-	log.Infof("BTC lucky found block metadata block_hash=%s height=%d coinbase_txid=%s vout=%d amount=%d reward_address=%s submitted=%v result=%q",
+	log.Infof("BTC lucky found block metadata block_hash=%s height=%d coinbase_txid=%s vout=%d amount=%d public_channel=%s submitted=%v result=%q",
 		record.BlockHash, record.BlockHeight, record.CoinbaseTxID, record.Vout, record.Amount,
-		record.RewardAddress, record.Submitted, record.SubmitResult)
+		record.PublicChannelAddress, record.Submitted, record.SubmitResult)
 
 	if err := appendFoundBlockRecord(db, record); err != nil {
 		log.Warnf("failed to persist BTC lucky found block record: %v", err)

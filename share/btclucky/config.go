@@ -1,7 +1,6 @@
 package btclucky
 
 import (
-	"bytes"
 	"fmt"
 	"runtime"
 	"strconv"
@@ -24,9 +23,12 @@ const (
 
 // BTCLuckyMinerConfig contains the optional Bitcoin lucky mining settings.
 type BTCLuckyMinerConfig struct {
-	Enabled          bool
-	Backend          string
-	RewardAddr       string
+	Enabled    bool
+	Backend    string
+	RewardAddr string
+	// RewardScript is the SatoshiNet recipient, not a Bitcoin output script
+	// supplied by the miner. The Bitcoin output always comes from the template.
+	RewardScript     []byte
 	MinerID          string
 	Jobs             string
 	ReserveCores     int
@@ -48,6 +50,8 @@ type BTCLuckyTemplateServiceConfig struct {
 	Network          string
 	FoundBlocksDB    common.KVDB
 	CoinbaseMaturity uint64
+	// Empty on a submit-only indexer. A template must have a configured Core.
+	CorePubKey string
 }
 
 // Normalize fills conservative defaults without enabling any optional module.
@@ -121,18 +125,4 @@ func BTCChainParams(network string) (*btcchaincfg.Params, error) {
 	default:
 		return nil, fmt.Errorf("unsupported btc lucky mining network %q", network)
 	}
-}
-
-// RewardSigner returns the other key of the Lucky coinbase's 2-of-2 script.
-func RewardSigner(miner, provider, bootstrap []byte, core bool) ([]byte, error) {
-	if bytes.Equal(miner, bootstrap) {
-		return nil, fmt.Errorf("bootstrap does not participate in BTC lucky mining")
-	}
-	if core {
-		return bootstrap, nil
-	}
-	if bytes.Equal(miner, provider) || bytes.Equal(provider, bootstrap) {
-		return nil, fmt.Errorf("ordinary BTC lucky mining requires a serving core indexer")
-	}
-	return provider, nil
 }

@@ -28,18 +28,20 @@ type MinerStatus struct {
 }
 
 type TemplateServiceStatus struct {
-	CoinbaseMaturity  uint64    `json:"coinbaseMaturity"`
-	Enabled           bool      `json:"enabled"`
-	Running           bool      `json:"running"`
-	Backend           string    `json:"backend"`
-	BTCRPCConnected   bool      `json:"btcRpcConnected"`
-	BTCNetwork        string    `json:"btcNetwork"`
-	BTCHeight         int64     `json:"btcHeight"`
-	TemplateCacheSize int       `json:"templateCacheSize"`
-	LastTemplateTime  time.Time `json:"lastTemplateTime"`
-	LastSubmitTime    time.Time `json:"lastSubmitTime"`
-	LastSubmitResult  string    `json:"lastSubmitResult"`
-	LastError         string    `json:"lastError"`
+	CoinbaseMaturity     uint64    `json:"coinbaseMaturity"`
+	PublicChannelAddress string    `json:"publicChannelAddress,omitempty"`
+	ServiceCorePubKey    string    `json:"serviceCorePubKey,omitempty"`
+	Enabled              bool      `json:"enabled"`
+	Running              bool      `json:"running"`
+	Backend              string    `json:"backend"`
+	BTCRPCConnected      bool      `json:"btcRpcConnected"`
+	BTCNetwork           string    `json:"btcNetwork"`
+	BTCHeight            int64     `json:"btcHeight"`
+	TemplateCacheSize    int       `json:"templateCacheSize"`
+	LastTemplateTime     time.Time `json:"lastTemplateTime"`
+	LastSubmitTime       time.Time `json:"lastSubmitTime"`
+	LastSubmitResult     string    `json:"lastSubmitResult"`
+	LastError            string    `json:"lastError"`
 }
 
 type speedMonitor struct {

@@ -61,10 +61,16 @@ func GetBootstrapPubKey() string {
 	if ENABLE_TESTING {
 		return _bootstrapPubKey_testnet
 	}
-	switch CHAIN {
+	return GetBootstrapPubKeyForChain(CHAIN)
+}
+
+// GetBootstrapPubKeyForChain derives the production network identity without
+// relying on a caller's process-global indexer configuration.
+func GetBootstrapPubKeyForChain(chain string) string {
+	switch chain {
 	case "mainnet":
 		return _bootstrapPubKey
-	case "testnet", ChainRegtest:
+	case "testnet", "testnet4", ChainRegtest, "regression":
 		return _bootstrapPubKey_testnet
 	}
 	return _bootstrapPubKey

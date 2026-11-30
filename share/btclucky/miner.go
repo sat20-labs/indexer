@@ -53,9 +53,11 @@ func NewMiner(cfg BTCLuckyMinerConfig, backend MiningBackend) (*Miner, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := btcPayToAddrScript(cfg.RewardAddr, params); err != nil {
+	if err := ValidateRewardScript(cfg.RewardScript); err != nil {
 		return nil, err
 	}
+	// The caller can update its own configuration independently after start.
+	cfg.RewardScript = bytes.Clone(cfg.RewardScript)
 	return &Miner{
 		params:  params,
 		cfg:     cfg,
@@ -298,7 +300,7 @@ func (m *Miner) mineRange(t *BlockTemplate, target *btcchainhash.Hash, extra uin
 	}
 	defer flush()
 	for ; ; extra += uint64(m.jobs) {
-		cb, header, err := t.work(m.params, m.cfg.RewardAddr, extra)
+		cb, header, err := t.work(m.params, m.cfg.RewardScript, extra)
 		if err != nil {
 			return nil, err
 		}

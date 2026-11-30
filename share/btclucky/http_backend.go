@@ -114,6 +114,19 @@ func (b *HTTPTemplateBackend) CurrentTemplate(ctx context.Context) (*BlockTempla
 	if resp.Data == nil || len(tag) < 3 || tag[0] != '"' || tag[len(tag)-1] != '"' {
 		return nil, fmt.Errorf("incomplete Bitcoin template response")
 	}
+	params, err := BTCChainParams(resp.Data.Network)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := publicChannelPkScript(resp.Data.PublicChannelAddress, params); err != nil {
+		return nil, err
+	}
+	if cached != nil {
+		oldParams, err := BTCChainParams(cached.Network)
+		if err != nil || oldParams.Net != params.Net {
+			return nil, fmt.Errorf("Bitcoin template provider changed network")
+		}
+	}
 	resp.Data.ID = tag[1 : len(tag)-1]
 	b.mu.Lock()
 	b.cached, b.tag = resp.Data, tag
@@ -223,9 +236,7 @@ func (b *HTTPTemplateBackend) postBlock(ctx context.Context, endpoint string, bo
 func (b *HTTPTemplateBackend) FoundBlocks() []FoundBlockRecord {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := make([]FoundBlockRecord, len(b.found))
-	copy(out, b.found)
-	return out
+	return cloneFoundBlocks(b.found)
 }
 
 func (b *HTTPTemplateBackend) get(path string, resp interface{}) error {
@@ -251,6 +262,7 @@ func (b *HTTPTemplateBackend) getURL(ctx context.Context, endpoint string, resp 
 func (b *HTTPTemplateBackend) rememberFound(record FoundBlockRecord) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	record.RewardScript = bytes.Clone(record.RewardScript)
 	b.found = append(b.found, record)
 	if len(b.found) > 32 {
 		b.found = b.found[len(b.found)-32:]

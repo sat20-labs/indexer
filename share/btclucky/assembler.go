@@ -19,15 +19,20 @@ import (
 	btcwire "github.com/btcsuite/btcd/wire"
 )
 
-const coinbaseTag = "satoshinet"
-
 // The first leaf is supplied later by the miner's coinbase. Only siblings
 // along its path are needed to compute its Merkle root.
-func newBlockTemplate(t *btcbtcjson.GetBlockTemplateResult, network string) (*BlockTemplate, error) {
+func newBlockTemplate(t *btcbtcjson.GetBlockTemplateResult, network, publicChannelAddress string) (*BlockTemplate, error) {
 	if t == nil || t.CoinbaseValue == nil {
 		return nil, fmt.Errorf("missing coinbase value")
 	}
-	result := &BlockTemplate{GetBlockTemplateResult: *t, Network: network, MerkleBranch: []string{}}
+	params, err := BTCChainParams(network)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := publicChannelPkScript(publicChannelAddress, params); err != nil {
+		return nil, err
+	}
+	result := &BlockTemplate{GetBlockTemplateResult: *t, Network: network, PublicChannelAddress: publicChannelAddress, MerkleBranch: []string{}}
 	target, err := targetFromTemplate(t)
 	if err != nil {
 		return nil, err
@@ -55,9 +60,9 @@ func newBlockTemplate(t *btcbtcjson.GetBlockTemplateResult, network string) (*Bl
 
 type miningHeader [btcwire.MaxBlockHeaderPayload]byte
 
-func (t *BlockTemplate) work(params *btcchaincfg.Params, address string, extraNonce uint64) (*btcwire.MsgTx, btcwire.BlockHeader, error) {
+func (t *BlockTemplate) work(params *btcchaincfg.Params, rewardScript []byte, extraNonce uint64) (*btcwire.MsgTx, btcwire.BlockHeader, error) {
 	var header btcwire.BlockHeader
-	cb, err := buildCoinbaseTx(&t.GetBlockTemplateResult, params, address, extraNonce)
+	cb, err := buildCoinbaseTx(&t.GetBlockTemplateResult, params, t.PublicChannelAddress, rewardScript, extraNonce)
 	if err != nil {
 		return nil, header, err
 	}
@@ -126,22 +131,28 @@ func btcPayToAddrScript(addr string, params *btcchaincfg.Params) ([]byte, error)
 	return btctxscript.PayToAddrScript(decoded)
 }
 
-func buildCoinbaseTx(template *btcbtcjson.GetBlockTemplateResult, params *btcchaincfg.Params, rewardAddress string, extraNonce uint64) (*btcwire.MsgTx, error) {
-	pkScript, err := btcPayToAddrScript(rewardAddress, params)
-	if err != nil {
-		return nil, fmt.Errorf("invalid btc lucky reward address: %w", err)
+func publicChannelPkScript(address string, params *btcchaincfg.Params) ([]byte, error) {
+	if address == "" {
+		return nil, fmt.Errorf("BTC Lucky template requires a configured Core public channel")
 	}
-	if template.CoinbaseValue == nil {
-		return nil, fmt.Errorf("missing coinbase value")
+	script, err := btcPayToAddrScript(address, params)
+	if err != nil || !btctxscript.IsPayToWitnessScriptHash(script) {
+		return nil, fmt.Errorf("invalid BTC Lucky public channel: expected Bitcoin P2WSH on %s", params.Name)
+	}
+	return script, nil
+}
+
+func buildCoinbaseTx(template *btcbtcjson.GetBlockTemplateResult, params *btcchaincfg.Params, publicChannelAddress string,
+	rewardScript []byte, extraNonce uint64) (*btcwire.MsgTx, error) {
+	pkScript, err := publicChannelPkScript(publicChannelAddress, params)
+	if err != nil {
+		return nil, err
+	}
+	if template.CoinbaseValue == nil || *template.CoinbaseValue <= 0 || *template.CoinbaseValue > btcbtcutil.MaxSatoshi {
+		return nil, fmt.Errorf("invalid BTC Lucky coinbase value")
 	}
 
-	extraNonceBytes := make([]byte, 8)
-	binary.LittleEndian.PutUint64(extraNonceBytes, extraNonce)
-	sigScript, err := btctxscript.NewScriptBuilder().
-		AddInt64(template.Height).
-		AddData([]byte(coinbaseTag)).
-		AddData(extraNonceBytes).
-		Script()
+	sigScript, err := buildCoinbaseSignatureScript(template.Height, rewardScript, extraNonce)
 	if err != nil {
 		return nil, err
 	}
@@ -158,8 +169,8 @@ func buildCoinbaseTx(template *btcbtcjson.GetBlockTemplateResult, params *btccha
 
 	if template.DefaultWitnessCommitment != "" {
 		commitment, err := hex.DecodeString(template.DefaultWitnessCommitment)
-		if err != nil {
-			return nil, fmt.Errorf("invalid default witness commitment: %w", err)
+		if err != nil || len(commitment) != 38 || !bytes.HasPrefix(commitment, []byte{btctxscript.OP_RETURN, 36, 0xaa, 0x21, 0xa9, 0xed}) {
+			return nil, fmt.Errorf("invalid default witness commitment")
 		}
 		tx.TxIn[0].Witness = btcwire.TxWitness{make([]byte, 32)}
 		tx.AddTxOut(btcwire.NewTxOut(0, commitment))

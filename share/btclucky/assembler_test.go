@@ -13,6 +13,7 @@ import (
 	btcchaincfg "github.com/btcsuite/btcd/chaincfg"
 	btcchainhash "github.com/btcsuite/btcd/chaincfg/chainhash"
 	btcwire "github.com/btcsuite/btcd/wire"
+	"github.com/sat20-labs/indexer/common"
 )
 
 func testTemplate() *btcbtcjson.GetBlockTemplateResult {
@@ -59,18 +60,34 @@ func templateWithTxs(t *testing.T) (*btcbtcjson.GetBlockTemplateResult, [][]byte
 	return tpl, rawTxs
 }
 
-func testRewardAddress(t *testing.T) string {
+func testRewardScript(t *testing.T) []byte {
 	t.Helper()
 	privKey, _ := btcbtcec.PrivKeyFromBytes(bytes.Repeat([]byte{1}, 32))
-	priv, err := btcbtcutil.NewWIF(privKey, &btcchaincfg.MainNetParams, true)
+	addr, err := btcbtcutil.NewAddressPubKeyHash(btcbtcutil.Hash160(privKey.PubKey().SerializeCompressed()), &btcchaincfg.MainNetParams)
 	if err != nil {
-		t.Fatalf("NewWIF: %v", err)
+		t.Fatalf("NewAddressPubKeyHash: %v", err)
 	}
-	addr, err := btcbtcutil.NewAddressPubKey(priv.PrivKey.PubKey().SerializeCompressed(), &btcchaincfg.MainNetParams)
+	script, err := btcPayToAddrScript(addr.EncodeAddress(), &btcchaincfg.MainNetParams)
 	if err != nil {
-		t.Fatalf("NewAddressPubKey: %v", err)
+		t.Fatal(err)
 	}
-	return addr.EncodeAddress()
+	return script
+}
+
+func testCorePubKey(i byte) string {
+	_, pub := btcbtcec.PrivKeyFromBytes(bytes.Repeat([]byte{i}, 32))
+	return hex.EncodeToString(pub.SerializeCompressed())
+}
+
+func testPublicChannelAddress(t *testing.T, params *btcchaincfg.Params, i byte) string {
+	t.Helper()
+	bootstrap, _ := hex.DecodeString(common.GetBootstrapPubKeyForChain(params.Name))
+	core, _ := hex.DecodeString(testCorePubKey(i))
+	address, err := common.GetChannelAddress(bootstrap, core, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return address
 }
 
 func TestResolveJobCount(t *testing.T) {
@@ -96,18 +113,29 @@ func TestResolveJobCount(t *testing.T) {
 }
 
 func TestBlockBytesWireEncoding(t *testing.T) {
-	rewardAddr := testRewardAddress(t)
+	rewardScript := testRewardScript(t)
+	publicAddress := testPublicChannelAddress(t, &btcchaincfg.MainNetParams, 2)
 	tplResult, rawTxs := templateWithTxs(t)
-	tpl, err := newBlockTemplate(tplResult, "mainnet")
+	tplResult.DefaultWitnessCommitment = "6a24aa21a9ed" + hex.EncodeToString(make([]byte, 32))
+	tpl, err := newBlockTemplate(tplResult, "mainnet", publicAddress)
 	if err != nil {
 		t.Fatalf("newBlockTemplate: %v", err)
 	}
-	coinbase, header, err := tpl.work(&btcchaincfg.MainNetParams, rewardAddr, 7)
+	coinbase, header, err := tpl.work(&btcchaincfg.MainNetParams, rewardScript, 7)
 	if err != nil {
 		t.Fatalf("BlockTemplate.work: %v", err)
 	}
 	if got := coinbase.TxOut[0].Value; got != 5000000000 {
 		t.Fatalf("coinbase value = %d", got)
+	}
+	want, err := publicChannelPkScript(publicAddress, &btcchaincfg.MainNetParams)
+	if err != nil || !bytes.Equal(coinbase.TxOut[0].PkScript, want) || len(coinbase.TxOut) != 2 ||
+		coinbase.TxOut[1].Value != 0 || len(coinbase.TxIn[0].Witness) != 1 {
+		t.Fatalf("coinbase did not allocate full value to template channel with separate witness commitment: %v", err)
+	}
+	recipient, err := ParseCoinbaseRewardScript(coinbase.TxIn[0].SignatureScript)
+	if err != nil || !bytes.Equal(recipient, rewardScript) {
+		t.Fatalf("coinbase missing SatoshiNet recipient script: %v", err)
 	}
 
 	var txBuf bytes.Buffer
@@ -159,15 +187,14 @@ func TestBlockBytesWireEncoding(t *testing.T) {
 func TestWorkHeaderHash(t *testing.T) {
 	tplResult, _ := templateWithTxs(t)
 	tplResult.Transactions = tplResult.Transactions[:1]
-	tpl, err := newBlockTemplate(tplResult, "mainnet")
+	tpl, err := newBlockTemplate(tplResult, "mainnet", testPublicChannelAddress(t, &btcchaincfg.MainNetParams, 2))
 	if err != nil {
 		t.Fatalf("newBlockTemplate: %v", err)
 	}
 	if len(tpl.MerkleBranch) != 1 || tpl.MerkleBranch[0] != tplResult.Transactions[0].TxID {
 		t.Fatalf("two-leaf merkle branch = %v, want sibling %s", tpl.MerkleBranch, tplResult.Transactions[0].TxID)
 	}
-	rewardAddr := testRewardAddress(t)
-	coinbase, header, err := tpl.work(&btcchaincfg.MainNetParams, rewardAddr, 7)
+	coinbase, header, err := tpl.work(&btcchaincfg.MainNetParams, testRewardScript(t), 7)
 	if err != nil {
 		t.Fatalf("BlockTemplate.work: %v", err)
 	}

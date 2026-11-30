@@ -32,6 +32,7 @@ func NewService(cfg *config.YamlConf, localDB common.KVDB) *Service {
 		Network:          network,
 		FoundBlocksDB:    localDB,
 		CoinbaseMaturity: cfg.ShareRPC.Bitcoin.CoinbaseMaturity,
+		CorePubKey:       cfg.PubKey,
 	})
 	if err != nil {
 		common.Log.Warnf("BTC lucky template service disabled: %v", err)
