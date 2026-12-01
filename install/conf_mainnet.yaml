@@ -8,6 +8,8 @@ share_rpc:
     port: 8332
     user: your_rpc_name
     password: your_rpc_password
+    # Use the same BTC Lucky pool address on every mainnet template provider.
+    lucky_coinbase_address: "bc1qmgactfmdfympq5tqld7rc53y4dphvdyqnmtuuv9jwgpn7hqwr2kss26dls"
 log:
   level: info # default info
   path: ./log/mainnet # default log

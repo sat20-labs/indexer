@@ -9,6 +9,8 @@ share_rpc:
     port: 28332
     user: your_rpc_name
     password: your_rpc_password
+    # Use the same BTC Lucky pool address on every Testnet4 template provider.
+    # lucky_coinbase_address: ""
 log:
   level: info # default info
   path: ./log/testnet # default log
@@ -20,4 +22,4 @@ rpc_service:
   proxy: btc/testnet
   log_path: ./log/testnet
 # 将pubkey修改为 miningpubkey
-pubkey: 
+pubkey:

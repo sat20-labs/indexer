@@ -118,7 +118,7 @@ func (b *HTTPTemplateBackend) CurrentTemplate(ctx context.Context) (*BlockTempla
 	if err != nil {
 		return nil, err
 	}
-	if _, err := publicChannelPkScript(resp.Data.PublicChannelAddress, params); err != nil {
+	if _, err := CoinbasePkScript(resp.Data.PublicChannelAddress, params); err != nil {
 		return nil, err
 	}
 	if cached != nil {

@@ -50,8 +50,8 @@ type BTCLuckyTemplateServiceConfig struct {
 	Network          string
 	FoundBlocksDB    common.KVDB
 	CoinbaseMaturity uint64
-	// Empty on a submit-only indexer. A template must have a configured Core.
-	CorePubKey string
+	// Empty for a service that only accepts block submissions.
+	CoinbaseAddress string
 }
 
 // Normalize fills conservative defaults without enabling any optional module.

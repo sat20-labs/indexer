@@ -13,10 +13,9 @@ import (
 
 	btcbtcutil "github.com/btcsuite/btcd/btcutil"
 	btcchaincfg "github.com/btcsuite/btcd/chaincfg"
-	"github.com/sat20-labs/indexer/common"
 )
 
-func TestTemplateConfiguredProviderBinding(t *testing.T) {
+func TestTemplateCoinbaseAddress(t *testing.T) {
 	for _, test := range []struct {
 		network string
 		params  *btcchaincfg.Params
@@ -27,28 +26,85 @@ func TestTemplateConfiguredProviderBinding(t *testing.T) {
 	} {
 		t.Run(test.network, func(t *testing.T) {
 			for _, provider := range []byte{2, 3} {
-				key := testCorePubKey(provider)
-				service, err := NewTemplateService(BTCLuckyTemplateServiceConfig{Network: test.network, CorePubKey: key})
+				address := testPublicChannelAddress(t, test.params, provider)
+				service, err := NewTemplateService(BTCLuckyTemplateServiceConfig{Network: test.network, CoinbaseAddress: address})
 				if err != nil {
 					t.Fatal(err)
 				}
 				st := service.Status()
-				if st.ServiceCorePubKey != key || st.PublicChannelAddress != testPublicChannelAddress(t, test.params, provider) {
-					t.Fatalf("configured provider is not template owner: %+v", st)
+				if st.PublicChannelAddress != address {
+					t.Fatalf("incorrect configured coinbase address: %+v", st)
 				}
 			}
-			for _, key := range []string{"", "invalid", common.GetBootstrapPubKeyForChain(test.params.Name)} {
-				service, err := NewTemplateService(BTCLuckyTemplateServiceConfig{Network: test.network, CorePubKey: key, CoinbaseMaturity: 12})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if body, _, err := service.TemplateBytes(); err == nil || len(body) != 0 {
-					t.Fatal("unbound service cannot publish templates")
-				}
-				st := service.Status()
-				if st.CoinbaseMaturity != 12 || st.ServiceCorePubKey != "" || st.PublicChannelAddress != "" {
-					t.Fatalf("unbound info must not imply another Core: %+v", st)
-				}
+			service, err := NewTemplateService(BTCLuckyTemplateServiceConfig{Network: test.network, CoinbaseMaturity: 12})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body, _, err := service.TemplateBytes(); err == nil || len(body) != 0 {
+				t.Fatal("submit-only service published a template")
+			}
+			st := service.Status()
+			if st.CoinbaseMaturity != 12 || st.PublicChannelAddress != "" {
+				t.Fatalf("incorrect submit-only status: %+v", st)
+			}
+		})
+	}
+}
+
+func TestSharedPoolTemplate(t *testing.T) {
+	const poolAddress = "bc1qmgactfmdfympq5tqld7rc53y4dphvdyqnmtuuv9jwgpn7hqwr2kss26dls"
+	params := &btcchaincfg.MainNetParams
+	wantScript, err := CoinbasePkScript(poolAddress, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Method != "getblocktemplate" {
+			t.Errorf("unexpected Bitcoin RPC: %q, %v", request.Method, err)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": testTemplate(), "error": nil, "id": request.ID})
+	}))
+	defer server.Close()
+	service, err := NewTemplateService(BTCLuckyTemplateServiceConfig{
+		Network: "mainnet", CoinbaseAddress: poolAddress,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.client = rpcClientForTest(t, server)
+	st := service.Status()
+	if st.PublicChannelAddress != poolAddress || st.LastError != "" {
+		t.Fatalf("incorrect pool status: %+v", st)
+	}
+	body, tag, err := service.TemplateBytes()
+	if err != nil || tag == "" {
+		t.Fatalf("template: %v", err)
+	}
+	var result APIResponse[*BlockTemplate]
+	if err := json.Unmarshal(body, &result); err != nil || result.Data == nil || result.Data.PublicChannelAddress != poolAddress {
+		t.Fatalf("shared pool missing from template: %v", err)
+	}
+	coinbase, _, err := result.Data.work(params, testRewardScript(t), 1)
+	if err != nil || !bytes.Equal(coinbase.TxOut[0].PkScript, wantScript) {
+		t.Fatalf("coinbase did not pay the shared pool: %v", err)
+	}
+
+	for _, tc := range []struct{ name, address string }{
+		{"invalid-address", "not-an-address"},
+		{"wrong-network", testPublicChannelAddress(t, &btcchaincfg.TestNet4Params, 2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, err := NewTemplateService(BTCLuckyTemplateServiceConfig{
+				Network: "mainnet", CoinbaseAddress: tc.address,
+			})
+			if err == nil || service != nil {
+				t.Fatalf("accepted invalid coinbase address %q", tc.address)
 			}
 		})
 	}

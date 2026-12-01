@@ -8,7 +8,9 @@
 
 修改conf.yaml，主要修改btc的用户名和密码，还有pubkey，将satsnet.conf中的miningpubkey复制过来就行。
 
-提供 BTC Lucky Mining 模板的索引器，`pubkey` 必须是本站实际服务的 SatoshiNet Core 公钥。模板根据该公钥和当前网络的 Bootstrap 公钥确定 Bitcoin 公共通道。未设置有效公钥时，索引器不提供 Lucky 模板，但仍可作为备用端点提交其他主端点生成的完整 Bitcoin 区块。
+BTC Lucky Mining 优先使用 `share_rpc.bitcoin.lucky_coinbase_address`，留空时使用 indexer 的默认通道地址。配置的地址必须是当前 BTC 网络的有效 P2WSH 地址，否则 indexer 在加载配置时退出。
+
+同一网络的各索引器使用相同的矿池地址。启动后核对 `GET /btc/lucky/template` 的 `public_channel_address` 与 `GET /btc/lucky/info` 的 `service.publicChannelAddress`。自动分账由与该地址匹配的 Core 钱包执行。接口路径前应加部署时配置的索引器前缀。
 
 最后，执行下面命令，开始跑主网数据。
 nohup ./indexer_mainnet -env ./conf_mainnet.yaml > ./nohup_mainnet.log 2>&1 &

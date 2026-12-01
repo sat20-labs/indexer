@@ -176,7 +176,9 @@ func TestSubmitBlockDoesNotGateBitcoinOnLuckyFormat(t *testing.T) {
 				fmt.Fprintf(w, `{"result":null,"error":null,"id":%s}`, request.ID)
 			}))
 			defer server.Close()
-			service, err := NewTemplateService(BTCLuckyTemplateServiceConfig{Network: "mainnet", CorePubKey: testCorePubKey(3)})
+			service, err := NewTemplateService(BTCLuckyTemplateServiceConfig{
+				Network: "mainnet", CoinbaseAddress: testPublicChannelAddress(t, params, 3),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

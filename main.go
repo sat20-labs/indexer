@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/sat20-labs/indexer/common"
 	"github.com/sat20-labs/indexer/config"
 	"github.com/sat20-labs/indexer/indexer"
@@ -15,6 +17,9 @@ func init() {
 
 func main() {
 	yamlcfg := config.InitConfig("")
+	if yamlcfg == nil {
+		os.Exit(1)
+	}
 	config.InitLog(yamlcfg)
 
 	common.Log.Info("Starting...")

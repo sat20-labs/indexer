@@ -18,22 +18,12 @@ func NewService(cfg *config.YamlConf, localDB common.KVDB) *Service {
 	if cfg == nil {
 		return s
 	}
-	network := cfg.Chain
-	if network == "" {
-		network = "mainnet"
+	templateCfg, err := luckyTemplateConfig(cfg, localDB)
+	if err != nil {
+		common.Log.Warnf("BTC lucky template service disabled: %v", err)
+		return s
 	}
-	svc, err := btclucky.NewTemplateService(btclucky.BTCLuckyTemplateServiceConfig{
-		Enabled:          true,
-		Backend:          "bitcoin-core",
-		RPCConnect:       fmt.Sprintf("%s:%d", cfg.ShareRPC.Bitcoin.Host, cfg.ShareRPC.Bitcoin.Port),
-		RPCUser:          cfg.ShareRPC.Bitcoin.User,
-		RPCPass:          cfg.ShareRPC.Bitcoin.Password,
-		RPCDisableTLS:    true,
-		Network:          network,
-		FoundBlocksDB:    localDB,
-		CoinbaseMaturity: cfg.ShareRPC.Bitcoin.CoinbaseMaturity,
-		CorePubKey:       cfg.PubKey,
-	})
+	svc, err := btclucky.NewTemplateService(templateCfg)
 	if err != nil {
 		common.Log.Warnf("BTC lucky template service disabled: %v", err)
 		return s
@@ -43,6 +33,36 @@ func NewService(cfg *config.YamlConf, localDB common.KVDB) *Service {
 	}
 	s.btcLucky = svc
 	return s
+}
+
+func luckyTemplateConfig(cfg *config.YamlConf, localDB common.KVDB) (btclucky.BTCLuckyTemplateServiceConfig, error) {
+	network := cfg.Chain
+	if network == "" {
+		network = "mainnet"
+	}
+	address := cfg.ShareRPC.Bitcoin.LuckyCoinbaseAddress
+	if address == "" {
+		params, err := btclucky.BTCChainParams(network)
+		if err != nil {
+			return btclucky.BTCLuckyTemplateServiceConfig{}, err
+		}
+		address, err = common.GetDefaultChannelAddress(params)
+		if err != nil {
+			return btclucky.BTCLuckyTemplateServiceConfig{}, err
+		}
+	}
+	return btclucky.BTCLuckyTemplateServiceConfig{
+		Enabled:          true,
+		Backend:          "bitcoin-core",
+		RPCConnect:       fmt.Sprintf("%s:%d", cfg.ShareRPC.Bitcoin.Host, cfg.ShareRPC.Bitcoin.Port),
+		RPCUser:          cfg.ShareRPC.Bitcoin.User,
+		RPCPass:          cfg.ShareRPC.Bitcoin.Password,
+		RPCDisableTLS:    true,
+		Network:          network,
+		FoundBlocksDB:    localDB,
+		CoinbaseMaturity: cfg.ShareRPC.Bitcoin.CoinbaseMaturity,
+		CoinbaseAddress:  address,
+	}, nil
 }
 
 func (s *Service) InitRouter(r *gin.Engine, basePath string) {

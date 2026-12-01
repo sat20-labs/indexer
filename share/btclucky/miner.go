@@ -91,7 +91,7 @@ func (m *Miner) Start() error {
 	m.wg.Add(1)
 	go m.controller()
 	m.mu.Unlock()
-	log.Infof("BTC lucky miner started with %d jobs", m.jobs)
+	log.Infof("BTC lucky miner started with %d jobs reward_address=%s; waiting for coinbase address from template", m.jobs, m.cfg.RewardAddr)
 	return nil
 }
 
@@ -146,6 +146,7 @@ func (m *Miner) controller() {
 	go func() { defer monitor.Done(); m.watchTemplates(updates, refresh) }()
 	defer monitor.Wait()
 	var tpl *BlockTemplate
+	var lastCoinbaseAddress string
 	for {
 		if tpl == nil {
 			select {
@@ -155,7 +156,7 @@ func (m *Miner) controller() {
 			}
 		}
 		m.setTemplate(tpl)
-		next, candidate, err := m.mineTemplate(tpl, updates)
+		next, candidate, err := m.mineTemplate(tpl, updates, &lastCoinbaseAddress)
 		if err != nil {
 			m.setError(err)
 		}
@@ -226,7 +227,7 @@ func (m *Miner) submit(raw []byte) {
 
 // Continue hashing the downloaded template during an indexer outage. Stop
 // workers only after a replacement is in hand, on success, or on shutdown.
-func (m *Miner) mineTemplate(t *BlockTemplate, updates <-chan *BlockTemplate) (*BlockTemplate, []byte, error) {
+func (m *Miner) mineTemplate(t *BlockTemplate, updates <-chan *BlockTemplate, lastCoinbaseAddress *string) (*BlockTemplate, []byte, error) {
 	params, err := BTCChainParams(t.Network)
 	if err != nil || params.Net != m.params.Net {
 		return nil, nil, fmt.Errorf("unexpected template network %q", t.Network)
@@ -242,6 +243,12 @@ func (m *Miner) mineTemplate(t *BlockTemplate, updates <-chan *BlockTemplate) (*
 	target, err := btcchainhash.NewHashFromStr(fmt.Sprintf("%064x", difficulty))
 	if err != nil || (t.Target != "" && target.String() != t.Target) {
 		return nil, nil, fmt.Errorf("inconsistent Bitcoin target %q", t.Target)
+	}
+	if t.PublicChannelAddress != *lastCoinbaseAddress {
+		if _, err := CoinbasePkScript(t.PublicChannelAddress, params); err == nil {
+			log.Infof("BTC lucky mining addresses: coinbase_address=%s reward_address=%s", t.PublicChannelAddress, m.cfg.RewardAddr)
+			*lastCoinbaseAddress = t.PublicChannelAddress
+		}
 	}
 	var seed [8]byte
 	if _, err := rand.Read(seed[:]); err != nil {

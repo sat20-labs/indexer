@@ -128,7 +128,7 @@ func TestBlockBytesWireEncoding(t *testing.T) {
 	if got := coinbase.TxOut[0].Value; got != 5000000000 {
 		t.Fatalf("coinbase value = %d", got)
 	}
-	want, err := publicChannelPkScript(publicAddress, &btcchaincfg.MainNetParams)
+	want, err := CoinbasePkScript(publicAddress, &btcchaincfg.MainNetParams)
 	if err != nil || !bytes.Equal(coinbase.TxOut[0].PkScript, want) || len(coinbase.TxOut) != 2 ||
 		coinbase.TxOut[1].Value != 0 || len(coinbase.TxIn[0].Witness) != 1 {
 		t.Fatalf("coinbase did not allocate full value to template channel with separate witness commitment: %v", err)

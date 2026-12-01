@@ -29,7 +29,7 @@ func newBlockTemplate(t *btcbtcjson.GetBlockTemplateResult, network, publicChann
 	if err != nil {
 		return nil, err
 	}
-	if _, err := publicChannelPkScript(publicChannelAddress, params); err != nil {
+	if _, err := CoinbasePkScript(publicChannelAddress, params); err != nil {
 		return nil, err
 	}
 	result := &BlockTemplate{GetBlockTemplateResult: *t, Network: network, PublicChannelAddress: publicChannelAddress, MerkleBranch: []string{}}
@@ -131,9 +131,10 @@ func btcPayToAddrScript(addr string, params *btcchaincfg.Params) ([]byte, error)
 	return btctxscript.PayToAddrScript(decoded)
 }
 
-func publicChannelPkScript(address string, params *btcchaincfg.Params) ([]byte, error) {
+// CoinbasePkScript validates the pool address and returns its P2WSH output script.
+func CoinbasePkScript(address string, params *btcchaincfg.Params) ([]byte, error) {
 	if address == "" {
-		return nil, fmt.Errorf("BTC Lucky template requires a configured Core public channel")
+		return nil, fmt.Errorf("BTC Lucky template requires a coinbase address")
 	}
 	script, err := btcPayToAddrScript(address, params)
 	if err != nil || !btctxscript.IsPayToWitnessScriptHash(script) {
@@ -144,7 +145,7 @@ func publicChannelPkScript(address string, params *btcchaincfg.Params) ([]byte, 
 
 func buildCoinbaseTx(template *btcbtcjson.GetBlockTemplateResult, params *btcchaincfg.Params, publicChannelAddress string,
 	rewardScript []byte, extraNonce uint64) (*btcwire.MsgTx, error) {
-	pkScript, err := publicChannelPkScript(publicChannelAddress, params)
+	pkScript, err := CoinbasePkScript(publicChannelAddress, params)
 	if err != nil {
 		return nil, err
 	}

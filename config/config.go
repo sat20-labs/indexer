@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sat20-labs/indexer/common"
+	"github.com/sat20-labs/indexer/share/btclucky"
 	"gopkg.in/yaml.v2"
 
 	"github.com/sirupsen/logrus"
@@ -53,7 +55,8 @@ type Bitcoin struct {
 	User     string `yaml:"user"`
 	Password string `yaml:"password"`
 	// Public Bitcoin uses 100. Isolated private chains must declare their consensus value.
-	CoinbaseMaturity uint64 `yaml:"coinbase_maturity"`
+	CoinbaseMaturity     uint64 `yaml:"coinbase_maturity"`
+	LuckyCoinbaseAddress string `yaml:"lucky_coinbase_address"`
 }
 
 type Log struct {
@@ -171,6 +174,7 @@ func InitConfig(configFile string) *YamlConf {
 
 	cfg, err := LoadYamlConf(configFile)
 	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return nil
 	}
 	return cfg
@@ -188,6 +192,22 @@ func LoadYamlConf(cfgPath string) (*YamlConf, error) {
 	err = decoder.Decode(ret)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode cfg: %s, error: %s", cfgPath, err)
+	}
+	switch ret.Chain {
+	case common.ChainMainnet, common.ChainTestnet, common.ChainTestnet4, common.ChainRegtest:
+	default:
+		return nil, fmt.Errorf("invalid chain %q (expected mainnet, testnet, testnet4 or regtest)", ret.Chain)
+	}
+	bitcoin := &ret.ShareRPC.Bitcoin
+	bitcoin.LuckyCoinbaseAddress = strings.TrimSpace(bitcoin.LuckyCoinbaseAddress)
+	if bitcoin.LuckyCoinbaseAddress != "" {
+		params, err := btclucky.BTCChainParams(ret.Chain)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := btclucky.CoinbasePkScript(bitcoin.LuckyCoinbaseAddress, params); err != nil {
+			return nil, fmt.Errorf("share_rpc.bitcoin.lucky_coinbase_address %q: %w", bitcoin.LuckyCoinbaseAddress, err)
+		}
 	}
 
 	_, err = logrus.ParseLevel(ret.Log.Level)
