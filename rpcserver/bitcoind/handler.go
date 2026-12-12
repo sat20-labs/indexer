@@ -102,7 +102,7 @@ func (s *Service) sendRawTxs(c *gin.Context) {
 	for i, signedTx := range req.SignedTxHex {
 		_, err := bitcoin_rpc.ShareBitconRpc.SendTx(signedTx)
 		if err != nil {
-			resp.Code = -i
+			resp.Code = -(i+1)
 			resp.Msg = err.Error()
 			c.JSON(http.StatusOK, resp)
 			return
