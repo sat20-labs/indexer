@@ -200,7 +200,7 @@ func (s Sat) Satributes() []string {
 		exotics = append(exotics, Block78)
 	}
 
-	if h <= 1000 {
+	if h <= int64(lastVintageBlock()) {
 		exotics = append(exotics, Vintage)
 	}
 

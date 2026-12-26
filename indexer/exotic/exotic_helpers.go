@@ -7,14 +7,16 @@ import (
 	"github.com/sat20-labs/indexer/indexer/db"
 )
 
-func initDefaultExoticAsset() {
-	// 暂时不支持vintage，没啥用
-	// blocks := make(map[int]bool)
-	// for i := 0; i < 1000; i++ {
-	// 	blocks[i] = true
-	// }
-	// defaultAssetInBlockSubSidy[Vintage] = blocks
+// Inclusive. Regtest keeps one spendable Vintage reward while permitting
+// ordinary funding as soon as the following coinbase matures.
+func lastVintageBlock() int {
+	if common.CHAIN == common.ChainRegtest {
+		return 1
+	}
+	return 1000
+}
 
+func initDefaultExoticAsset() {
 	blocks2 := make(map[int]bool)
 	for _, block := range NakamotoBlocks {
 		blocks2[block] = true
@@ -50,8 +52,9 @@ func initDefaultExoticAsset() {
 		_defaultAssetInBlockSubSidy[Pizza] = blocks3
 
 		// 暂时只在测试环境开启
-		vintage := make(map[int]bool)
-		for i := 0; i <= 1000; i++ {
+		last := lastVintageBlock()
+		vintage := make(map[int]bool, last+1)
+		for i := 0; i <= last; i++ {
 			vintage[i] = true
 		}
 		_defaultAssetInBlockSubSidy[Vintage] = vintage

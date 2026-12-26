@@ -72,7 +72,7 @@ bitcoind RPC 封装在 `share/bitcoin_rpc`，全局变量 `ShareBitconRpc` 被 `
 `IndexerMgr` 是总协调器和对外查询接口实现者。它持有所有 DB 和子索引器：
 
 - `base`: 基础 UTXO/address/sat range。
-- `exotic`: 稀有聪资产。
+- `exotic`: 稀有聪资产。regtest 的 Vintage 只覆盖高度 0 和 1 的区块补贴。第 2 块起仍按其他稀有聪规则分类，并保留 coinbase 成熟要求。区块入账和单聪属性查询共用截止高度。测试网保留原有 0–1000 范围，主网逻辑不变。旧 regtest 索引不会自动重算既有标记，联调应新建索引库并从创世块重放。
 - `nft`: Ordinals 铭文/NFT。
 - `ns`: 名字服务。
 - `ftIndexer`: ORDX FT。
